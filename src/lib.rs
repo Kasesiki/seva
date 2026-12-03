@@ -1,5 +1,7 @@
 use std::{collections::HashMap, fs, io, rc::Rc, time::Duration};
 
+use std::fmt::Write;
+
 use crossterm::event::{
     self,
     KeyCode::{self, Backspace, Enter},
@@ -13,14 +15,14 @@ use ratatui::{
 };
 use sysinfo::{Motherboard, Networks, Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System};
 
-use crate::{client::stream::ClientState, sys::get_gpu};
+use crate::{client::{stream::ClientState, system::{DiskBytes, HumanBytes}}, sys::{ModernDmiDecodedData, decode_dmi, get_gpu}};
 use crate::{
     client::{
         server::{self, Serve},
         system::{Config, FmtTime, SystemLine, from_osstring},
     },
     edid::{DisplayTag, find_edid},
-    sys::{Device::Network, Disk, take_sys_device, take_sys_disk, take_sys_hdaudio},
+    sys::{Device::Network, take_sys_device, take_sys_disk, take_sys_hdaudio},
     ui::build::{Tui, normal_block, set_alert},
 };
 
@@ -44,7 +46,7 @@ pub struct App {
     pub service: Serve,
     pub network: Networks,
     pub formats: Format,
-    pub disks: Vec<Disk>,
+    pub disks: String,
     pub hdaudio: String,
     pub command_buf: Option<String>,
     pub displays: String,
@@ -118,10 +120,50 @@ impl App {
             sys_line: SystemLine::new(),
             err: None,
             extend: Extend::new(),
-            disks: take_sys_disk()?,
-            hdaudio: take_sys_hdaudio().unwrap_or_default().iter().enumerate().fold(
-                String::new(),
-                |mut acc, (id, f)| {
+            disks: take_sys_disk()?.iter()
+                .fold(String::new(), |mut acc, f: &crate::sys::Disk| {
+                    if let Some(name) = &f.disk_name {
+                        acc += &format!(
+                            "{}({}) {}",
+                            name.trim(),
+                            if f.ssd { "SSD" } else { "HDD" },
+                            f.format_size,
+                        );
+                        if let Some(serial) = &f.serial {
+                            acc += &format!(" - {}", serial);
+                        }
+
+                        if let Some(nvmespc) = &f.nvmespc
+                            && let Some(firmware_version) = &f.firmware_version
+                        {
+                            acc += &format!(
+                                "\n  NVME spc: {}, firmware version: {}",
+                                nvmespc, firmware_version
+                            );
+                        }
+                        if let Some(smartlog) = &f.smartlog {
+                            acc += &format!(
+                                "\n  Percentage Used: {}%, read/written: {}/{}\n  media error: {}, power cycle/on hour: {} / {}\n  temperature: {} C, {}",
+                                smartlog.percentage_used(),
+                                DiskBytes(smartlog.data_units_read() * 512 * 1000),
+                                DiskBytes(smartlog.data_units_written() * 512 * 1000),
+                                smartlog.media_errors(),
+                                smartlog.power_cycles(),
+                                smartlog.power_on_hours(),
+                                smartlog.temperature_celsius(),
+                                f.format_pcie.as_deref().unwrap_or_default()
+                            );
+                        }
+
+                        acc += "\n"
+                    }
+                    acc
+                }),
+            hdaudio: take_sys_hdaudio()
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .fold(String::new(), |mut acc, (id, f)| {
                     acc.push_str(&format!(
                         "audio{}: {} {}\n",
                         id,
@@ -129,8 +171,7 @@ impl App {
                         f.chip_name.as_deref().unwrap_or_default()
                     ));
                     acc
-                },
-            ),
+                }),
             config: Config::new(),
             service: Serve::new(vec![]),
             network: Networks::new_with_refreshed_list(),
@@ -334,8 +375,68 @@ impl App {
                 .filled_symbol(symbols::line::DOUBLE_VERTICAL)
                 .unfilled_symbol(symbols::line::DOUBLE_VERTICAL)
                 .label(Line::default())
-                .ratio(if !swap_ratio.is_nan() { swap_ratio } else { 0.0 }),
+                .ratio(if !swap_ratio.is_nan() {
+                    swap_ratio
+                } else {
+                    0.0
+                }),
         );
+
+        let cpubrand = self.sys.cpus()[0].brand();
+        let dmi = decode_dmi().map(|dmi| ModernDmiDecodedData::from_dmidecoded(&dmi).unwrap());
+
+        if let Some(mother) = Motherboard::new() {
+            let mut text = if let Ok(dmi) = dmi.as_ref() {
+                let mut text = format!(
+                    "name: {} {}\ncpu name: {} {}c\nsystem max memory: {}\nphysical memory slot count: {}\n",
+                    mother.vendor_name().unwrap_or_default(),
+                    mother.name().unwrap_or_default(),
+                    cpubrand,
+                    self.sys.cpus().len(),
+                    HumanBytes(dmi.memory.max_capacity),
+                    dmi.memory.max_slots,
+                );
+                if let Some(data) = &dmi.battery {
+                    write!(text, "battery design cap: {}mWh\n", data.design_capacity).unwrap();
+                }
+                text
+            } else {
+                format!(
+                    "name: {} {}\ncpu name: {} {}c\ncpu arch: {}\n",
+                    mother.vendor_name().unwrap_or_default(),
+                    mother.name().unwrap_or_default(),
+                    cpubrand,
+                    self.sys.cpus().len(),
+                    System::cpu_arch(),
+                )
+            };
+            text.push_str(&self.displays);
+            text.push_str(&self.hdaudio);
+            text.push_str(&self.devices);
+
+            self.formats.product_message_format = Rc::new(Paragraph::new(text)
+                .wrap(Wrap { trim: true })
+                .block(normal_block("product")));
+        } else {
+            self.formats.product_message_format = Rc::new(Paragraph::new("无法正确识别主板硬件信息")
+                .wrap(Wrap { trim: true })
+                .block(normal_block("product")));
+        }
+
+        let mem_text = if let Ok(memory) = dmi.map(|dmi| dmi.memory) {
+            let mut i = 0;
+            memory.devices.iter().fold(String::new(), |mut acc, x| {
+                acc += &format!("slot{i}: {} ({}-{}) {:?}\n  {}  SMax/SC: {}|{}MT/s\n  VMin/VMax: {}|{}mV VC: {}mV\n",
+                if x.part_number.is_empty() { "Unknown Part" } else { &x.part_number }, format!("{:?}", x.memory_type).to_uppercase(), HumanBytes(x.size), x.trchnology, x.manufacturer, x.max_speed, x.configured_speed, x.min_voltage, x.max_voltage, x.configured_voltage);
+                i += 1;
+                acc
+            })
+        } else {
+            String::from("以root权限启动以查看内存信息")
+        };
+
+        self.formats.mem_text_format = Rc::new(Paragraph::new(mem_text)
+        .block(normal_block("mem")));
 
         // self.formats.disk_text = self.extend.disks.iter().fold(String::new(), |acc, disk| {
         //     let total_space = disk.total_space();
@@ -385,6 +486,8 @@ impl App {
 #[derive(Default)]
 pub struct Format {
     os_message_format: Rc<Paragraph<'static>>,
+    product_message_format: Rc<Paragraph<'static>>,
+    mem_text_format: Rc<Paragraph<'static>>,
     os_message_len: usize,
     tab: Rc<Paragraph<'static>>,
     cpu_line: Rc<LineGauge<'static>>,

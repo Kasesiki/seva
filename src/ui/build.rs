@@ -8,17 +8,14 @@ use ratatui::{
     text::Line,
     widgets::{
         Axis, Block, Chart, Clear, Dataset, GraphType, LineGauge, List, Padding, Paragraph, Widget,
-        Wrap,
     },
 };
 use std::{io, ops::Deref, vec};
-use std::fmt::Write;
-use sysinfo::{Cpu, Motherboard, System};
+use sysinfo::{Cpu, System};
 
 use crate::{
     App,
-    client::system::{DiskBytes, FmtTime, HumanBytes},
-    sys::{ModernDmiDecodedData, decode_dmi},
+    client::system::{FmtTime, HumanBytes},
     ui::layout::{info_layout, main_layout, trend_layout},
 };
 
@@ -27,113 +24,19 @@ pub type Tui = Terminal<ratatui::prelude::CrosstermBackend<io::Stdout>>;
 pub fn info_ui(app: &crate::App, area: ratatui::prelude::Rect, buf: &mut ratatui::prelude::Buffer) {
     let (hello, product, disk, memory) = info_layout(area, buf);
 
-    let cpubrand = app.sys.cpus()[0].brand();
-    let dmi = decode_dmi();
-
     Paragraph::new(format!(
         "hello? {}",
         System::host_name().unwrap_or(String::from("user"))
     ))
     .block(normal_block(""))
     .render(hello, buf);
-    let dmi = dmi.map(|dmi| ModernDmiDecodedData::from_dmidecoded(&dmi).unwrap());
 
-    if let Some(mother) = Motherboard::new() {
-        let mut text = if let Ok(dmi) = dmi.as_ref() {
-            let mut text = format!(
-                "name: {} {}\ncpu name: {} {}c\n",
-                mother.vendor_name().unwrap_or_default(),
-                mother.name().unwrap_or_default(),
-                cpubrand,
-                app.sys.cpus().len(),
-            );
-            text += &format!(
-                "system max memory: {}\n",
-                HumanBytes(dmi.memory.max_capacity)
-            );
-            text += &format!("physical memory slot count: {}\n", dmi.memory.max_slots);
-            if let Some(data) = &dmi.battery {
-                write!(text, "battery design cap: {}mWh\n", data.design_capacity).unwrap();
-            }
-            text
-        } else {
-            format!(
-                "name: {} {}\ncpu name: {} {}c\ncpu arch: {}\n",
-                mother.vendor_name().unwrap_or_default(),
-                mother.name().unwrap_or_default(),
-                cpubrand,
-                app.sys.cpus().len(),
-                System::cpu_arch(),
-            )
-        };
-        text.push_str(&app.displays);
-        text.push_str(&app.hdaudio);
-        text.push_str(&app.devices);
-
-        Paragraph::new(text)
-            .wrap(Wrap { trim: true })
-            .block(normal_block("product"))
-            .render(product, buf);
-    }
-
-    let disk_test = app
-        .disks
-        .iter()
-        .fold(String::new(), |mut acc, f: &crate::sys::Disk| {
-            if let Some(name) = &f.disk_name {
-                acc += &format!(
-                    "{}({}) {}",
-                    name.trim(),
-                    if f.ssd { "SSD" } else { "HDD" },
-                    f.format_size,
-                );
-                if let Some(serial) = &f.serial {
-                    acc += &format!(" - {}", serial);
-                }
-
-                if let Some(nvmespc) = &f.nvmespc
-                    && let Some(firmware_version) = &f.firmware_version
-                {
-                    acc += &format!(
-                        "\n  NVME spc: {}, firmware version: {}",
-                        nvmespc, firmware_version
-                    );
-                }
-                if let Some(smartlog) = &f.smartlog {
-                    acc += &format!(
-                        "\n  Percentage Used: {}%, read/written: {}/{}\n  media error: {}, power cycle/on hour: {} / {}\n  temperature: {} C, {}",
-                        smartlog.percentage_used(),
-                        DiskBytes(smartlog.data_units_read() * 512 * 1000),
-                        DiskBytes(smartlog.data_units_written() * 512 * 1000),
-                        smartlog.media_errors(),
-                        smartlog.power_cycles(),
-                        smartlog.power_on_hours(),
-                        smartlog.temperature_celsius(),
-                        f.format_pcie.as_deref().unwrap_or_default()
-                    );
-                }
-
-                acc += "\n"
-            }
-            acc
-        });
-    Paragraph::new(disk_test)
+    Paragraph::new(app.disks.clone())
         .block(normal_block("disk").merge_borders(MergeStrategy::Exact))
         .render(disk, buf);
-
-    let mem_text = if let Ok(memory) = dmi.map(|dmi| dmi.memory) {
-        let mut i = 0;
-        memory.devices.iter().fold(String::new(), |mut acc, x| {
-            acc += &format!("slot{i}: {} ({}-{}) {:?}\n  {}  SMax/SC: {}|{}MT/s\n  VMin/VMax: {}|{}mV VC: {}mV\n",
-            if x.part_number.is_empty() { "Unknown Part" } else { &x.part_number }, format!("{:?}", x.memory_type).to_uppercase(), HumanBytes(x.size), x.trchnology, x.manufacturer, x.max_speed, x.configured_speed, x.min_voltage, x.max_voltage, x.configured_voltage);
-            i += 1;
-            acc
-        })
-    } else {
-        String::from("以root权限启动以查看内存信息")
-    };
-    Paragraph::new(mem_text)
-        .block(normal_block("mem"))
+    app.formats.product_message_format.as_ref()
+        .render(product, buf);
+    app.formats.mem_text_format.as_ref()
         .render(memory, buf);
 }
 
