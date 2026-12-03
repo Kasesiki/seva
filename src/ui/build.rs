@@ -1,16 +1,10 @@
 use queue::Queue;
 use ratatui::{
-    Terminal,
-    buffer::Buffer,
-    layout::{Constraint, Flex, Layout, Margin, Rect, Spacing},
-    style::Style,
-    symbols::{Marker, border, line::VERTICAL, merge::MergeStrategy},
-    text::Line,
-    widgets::{
-        Axis, Block, Chart, Clear, Dataset, GraphType, LineGauge, List, Padding, Paragraph, Widget,
+    Terminal, buffer::Buffer, layout::{Constraint, Flex, Layout, Margin, Rect, Spacing}, style::Style, symbols::{self, Marker, border, line::{DOUBLE_VERTICAL, VERTICAL}, merge::MergeStrategy}, text::Line, widgets::{
+        Axis, Block, Chart, Clear, Dataset, GraphType, LineGauge, List, Padding, Paragraph, Widget, Wrap,
     },
 };
-use std::{io, ops::Deref, vec};
+use std::{io, vec};
 use sysinfo::{Cpu, System};
 
 use crate::{
@@ -24,19 +18,22 @@ pub type Tui = Terminal<ratatui::prelude::CrosstermBackend<io::Stdout>>;
 pub fn info_ui(app: &crate::App, area: ratatui::prelude::Rect, buf: &mut ratatui::prelude::Buffer) {
     let (hello, product, disk, memory) = info_layout(area, buf);
 
-    Paragraph::new(format!(
+    Paragraph::new( format!(
         "hello? {}",
         System::host_name().unwrap_or(String::from("user"))
     ))
     .block(normal_block(""))
     .render(hello, buf);
 
-    Paragraph::new(app.disks.clone())
+    Paragraph::new(app.disks.as_str())
         .block(normal_block("disk").merge_borders(MergeStrategy::Exact))
         .render(disk, buf);
-    app.formats.product_message_format.as_ref()
+    Paragraph::new(app.formats.product_message_format.as_str())
+        .wrap(Wrap { trim: true })
+        .block(normal_block("product"))
         .render(product, buf);
-    app.formats.mem_text_format.as_ref()
+    Paragraph::new(app.formats.mem_text_format.as_str())
+        .block(normal_block("mem"))
         .render(memory, buf);
 }
 
@@ -151,7 +148,9 @@ pub fn main_ui(app: &crate::App, area: ratatui::prelude::Rect, buf: &mut ratatui
         .block(normal_block("network"))
         .render(network, buf);
 
-    app.formats.tab.deref().render(tabs, buf);
+    Paragraph::new(app.formats.tab.as_str())
+        .alignment(ratatui::layout::Alignment::Center)
+        .block(normal_block("SEVA Control")).render(tabs, buf);
 
     let [cpu, memory, swap] = Layout::vertical([
         Constraint::Length(3),
@@ -164,9 +163,40 @@ pub fn main_ui(app: &crate::App, area: ratatui::prelude::Rect, buf: &mut ratatui
     let [process_top, process] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(5)]).areas(process);
 
-    app.formats.mem_line.deref().render(memory, buf);
-    app.formats.swap_line.deref().render(swap, buf);
-    app.formats.cpu_line.deref().render(cpu, buf);
+    let blue_style = Style::new().blue().on_black().bold();
+
+    LineGauge::default()
+        .block(normal_block("cpu").merge_borders(MergeStrategy::Exact))
+        .filled_style(blue_style)
+        .filled_symbol(DOUBLE_VERTICAL)
+        .unfilled_symbol(symbols::line::DOUBLE_VERTICAL)
+        .label(Line::default())
+        .ratio(app.sys.global_cpu_usage() as f64 / 100.0)
+        .render(cpu, buf);
+
+    LineGauge::default()
+        .block(normal_block("memory").merge_borders(MergeStrategy::Exact))
+        .filled_style(blue_style)
+        .filled_symbol(symbols::line::DOUBLE_VERTICAL)
+        .unfilled_symbol(symbols::line::DOUBLE_VERTICAL)
+        .label(Line::default())
+        .ratio(app.sys.used_memory() as f64 / app.sys.total_memory() as f64)
+        .render(memory, buf);
+
+    let swap_ratio = app.sys.used_swap() as f64 / app.sys.total_swap() as f64;
+
+    LineGauge::default()
+        .block(normal_block("swap").merge_borders(MergeStrategy::Exact))
+        .filled_style(blue_style)
+        .filled_symbol(symbols::line::DOUBLE_VERTICAL)
+        .unfilled_symbol(symbols::line::DOUBLE_VERTICAL)
+        .label(Line::default())
+        .ratio(if !swap_ratio.is_nan() {
+            swap_ratio
+        } else {
+            0.0
+        })
+        .render(swap, buf);
 
     Paragraph::new(format!(
         "{:<5}/{:<5} ",
@@ -191,7 +221,10 @@ pub fn main_ui(app: &crate::App, area: ratatui::prelude::Rect, buf: &mut ratatui
         .alignment(ratatui::layout::HorizontalAlignment::Right)
         .render(cpu, buf);
 
-    app.formats.os_message_format.deref().render(os, buf);
+    Paragraph::new(format!("{}up time: {}", app.formats.os_message_format, FmtTime(System::uptime())))
+        .wrap(Wrap { trim: true })
+        .block(normal_block("os"))
+        .render(os, buf);
 
     let (a, b) = if buf.area.as_size().height > 25 {
         short_process(app)
@@ -294,7 +327,7 @@ impl PercentageChart {
         for (ref_i, point) in self.live_vec.iter().enumerate() {
             re_vec.push(
                 Dataset::default()
-                    .name(self.data_name[ref_i].clone())
+                    .name(self.data_name[ref_i].as_str())
                     .marker(Marker::Braille)
                     .graph_type(GraphType::Line)
                     .style(self.colors[ref_i])

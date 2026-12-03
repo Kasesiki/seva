@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs, io, rc::Rc, time::Duration};
+use std::{collections::HashMap, fs, io, time::Duration};
 
 use std::fmt::Write;
 
@@ -7,23 +7,17 @@ use crossterm::event::{
     KeyCode::{self, Backspace, Enter},
     KeyEvent, KeyEventKind, KeyModifiers,
 };
-use ratatui::{
-    style::Style,
-    symbols::{self, line::DOUBLE_VERTICAL, merge::MergeStrategy},
-    text::Line,
-    widgets::{LineGauge, Paragraph, Wrap},
-};
 use sysinfo::{Motherboard, Networks, Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::{client::{stream::ClientState, system::{DiskBytes, HumanBytes}}, sys::{ModernDmiDecodedData, decode_dmi, get_gpu}};
 use crate::{
     client::{
         server::{self, Serve},
-        system::{Config, FmtTime, SystemLine, from_osstring},
+        system::{Config, SystemLine, from_osstring},
     },
     edid::{DisplayTag, find_edid},
     sys::{Device::Network, take_sys_device, take_sys_disk, take_sys_hdaudio},
-    ui::build::{Tui, normal_block, set_alert},
+    ui::build::{Tui, set_alert},
 };
 
 pub mod client;
@@ -32,8 +26,6 @@ pub mod sys;
 pub mod ui;
 
 const APP_VERSION: &str = "1.2.5";
-
-unsafe impl Send for App {}
 
 pub struct App {
     pub state: ClientState,
@@ -195,16 +187,12 @@ impl App {
 
     fn once(mut self) -> Self {
         let gpu = get_gpu().unwrap_or_default();
-        self.formats.tab = Rc::new(
-            Paragraph::new(format!(
+        self.formats.tab = format!(
                 "Welcome to SeVA {APP_VERSION}!   Press 'Q' to quit SEVA"
-            ))
-            .alignment(ratatui::layout::Alignment::Center)
-            .block(normal_block("SEVA Control")),
-        );
+            );
 
         let f = format!(
-            "os: {}-{}\ncpu name: {}{}\nkernel version: {}\nhost name: {}\nup time: {}\n{}\n{}",
+            "os: {}-{}\ncpu name: {}{}\nkernel version: {}\nhost name: {}\n{}\n{}",
             System::name().unwrap_or_default(),
             System::os_version().unwrap_or(String::from("Unknown os version")),
             self.sys.cpus()[0].brand(),
@@ -214,7 +202,6 @@ impl App {
                 .unwrap_or("".to_string()),
             System::kernel_version().unwrap_or_default(),
             System::host_name().unwrap_or(String::from("linux")),
-            FmtTime(System::uptime()),
             self.extend.package_text,
             gpu.iter()
                 .enumerate()
@@ -225,13 +212,61 @@ impl App {
                     acc
                 })
         );
-        self.formats.os_message_len = f.lines().collect::<Vec<&str>>().len();
+        self.formats.os_message_len = f.lines().collect::<Vec<&str>>().len() + 1;
 
-        self.formats.os_message_format = Rc::new(
-            Paragraph::new(f)
-                .wrap(Wrap { trim: true })
-                .block(normal_block("os")),
-        );
+        self.formats.os_message_format = f;
+
+        let cpubrand = self.sys.cpus()[0].brand();
+        let dmi = decode_dmi().map(|dmi| ModernDmiDecodedData::from_dmidecoded(&dmi).unwrap());
+
+        if let Some(mother) = Motherboard::new() {
+            let mut text = if let Ok(dmi) = dmi.as_ref() {
+                let mut text = format!(
+                    "name: {} {}\ncpu name: {} {}c\nsystem max memory: {}\nphysical memory slot count: {}\n",
+                    mother.vendor_name().unwrap_or_default(),
+                    mother.name().unwrap_or_default(),
+                    cpubrand,
+                    self.sys.cpus().len(),
+                    HumanBytes(dmi.memory.max_capacity),
+                    dmi.memory.max_slots,
+                );
+                if let Some(data) = &dmi.battery {
+                    write!(text, "battery design cap: {}mWh\n", data.design_capacity).unwrap();
+                }
+                text
+            } else {
+                format!(
+                    "name: {} {}\ncpu name: {} {}c\ncpu arch: {}\n",
+                    mother.vendor_name().unwrap_or_default(),
+                    mother.name().unwrap_or_default(),
+                    cpubrand,
+                    self.sys.cpus().len(),
+                    System::cpu_arch(),
+                )
+            };
+            text.push_str(&self.displays);
+            text.push_str(&self.hdaudio);
+            text.push_str(&self.devices);
+
+            self.formats.product_message_format = text;
+        } else {
+            self.formats.product_message_format = String::from("无法正确识别主板硬件信息");
+        }
+
+
+        let mem_text = if let Ok(memory) = dmi.map(|dmi| dmi.memory) {
+            let mut i = 0;
+            memory.devices.iter().fold(String::new(), |mut acc, x| {
+                acc += &format!("slot{i}: {} ({}-{}) {:?}\n  {}  SMax/SC: {}|{}MT/s\n  VMin/VMax: {}|{}mV VC: {}mV\n",
+                if x.part_number.is_empty() { "Unknown Part" } else { &x.part_number }, format!("{:?}", x.memory_type).to_uppercase(), HumanBytes(x.size), x.trchnology, x.manufacturer, x.max_speed, x.configured_speed, x.min_voltage, x.max_voltage, x.configured_voltage);
+                i += 1;
+                acc
+            })
+        } else {
+            String::from("以root权限启动以查看内存信息")
+        };
+
+        self.formats.mem_text_format = mem_text;
 
         // let cache;
         // if let Ok(c) = command_runs(&[&["lscpu"], &["grep", "^L"]]) {
@@ -344,115 +379,7 @@ impl App {
     }
 
     pub fn merge_ui(&mut self) {
-        let blue_style = Style::new().blue().on_black().bold();
 
-        self.formats.cpu_line = Rc::new(
-            LineGauge::default()
-                .block(normal_block("cpu").merge_borders(MergeStrategy::Exact))
-                .filled_style(blue_style)
-                .filled_symbol(DOUBLE_VERTICAL)
-                .unfilled_symbol(symbols::line::DOUBLE_VERTICAL)
-                .label(Line::default())
-                .ratio(self.sys.global_cpu_usage() as f64 / 100.0),
-        );
-
-        self.formats.mem_line = Rc::new(
-            LineGauge::default()
-                .block(normal_block("memory").merge_borders(MergeStrategy::Exact))
-                .filled_style(blue_style)
-                .filled_symbol(symbols::line::DOUBLE_VERTICAL)
-                .unfilled_symbol(symbols::line::DOUBLE_VERTICAL)
-                .label(Line::default())
-                .ratio(self.sys.used_memory() as f64 / self.sys.total_memory() as f64),
-        );
-
-        let swap_ratio = self.sys.used_swap() as f64 / self.sys.total_swap() as f64;
-
-        self.formats.swap_line = Rc::new(
-            LineGauge::default()
-                .block(normal_block("swap").merge_borders(MergeStrategy::Exact))
-                .filled_style(blue_style)
-                .filled_symbol(symbols::line::DOUBLE_VERTICAL)
-                .unfilled_symbol(symbols::line::DOUBLE_VERTICAL)
-                .label(Line::default())
-                .ratio(if !swap_ratio.is_nan() {
-                    swap_ratio
-                } else {
-                    0.0
-                }),
-        );
-
-        let cpubrand = self.sys.cpus()[0].brand();
-        let dmi = decode_dmi().map(|dmi| ModernDmiDecodedData::from_dmidecoded(&dmi).unwrap());
-
-        if let Some(mother) = Motherboard::new() {
-            let mut text = if let Ok(dmi) = dmi.as_ref() {
-                let mut text = format!(
-                    "name: {} {}\ncpu name: {} {}c\nsystem max memory: {}\nphysical memory slot count: {}\n",
-                    mother.vendor_name().unwrap_or_default(),
-                    mother.name().unwrap_or_default(),
-                    cpubrand,
-                    self.sys.cpus().len(),
-                    HumanBytes(dmi.memory.max_capacity),
-                    dmi.memory.max_slots,
-                );
-                if let Some(data) = &dmi.battery {
-                    write!(text, "battery design cap: {}mWh\n", data.design_capacity).unwrap();
-                }
-                text
-            } else {
-                format!(
-                    "name: {} {}\ncpu name: {} {}c\ncpu arch: {}\n",
-                    mother.vendor_name().unwrap_or_default(),
-                    mother.name().unwrap_or_default(),
-                    cpubrand,
-                    self.sys.cpus().len(),
-                    System::cpu_arch(),
-                )
-            };
-            text.push_str(&self.displays);
-            text.push_str(&self.hdaudio);
-            text.push_str(&self.devices);
-
-            self.formats.product_message_format = Rc::new(Paragraph::new(text)
-                .wrap(Wrap { trim: true })
-                .block(normal_block("product")));
-        } else {
-            self.formats.product_message_format = Rc::new(Paragraph::new("无法正确识别主板硬件信息")
-                .wrap(Wrap { trim: true })
-                .block(normal_block("product")));
-        }
-
-        let mem_text = if let Ok(memory) = dmi.map(|dmi| dmi.memory) {
-            let mut i = 0;
-            memory.devices.iter().fold(String::new(), |mut acc, x| {
-                acc += &format!("slot{i}: {} ({}-{}) {:?}\n  {}  SMax/SC: {}|{}MT/s\n  VMin/VMax: {}|{}mV VC: {}mV\n",
-                if x.part_number.is_empty() { "Unknown Part" } else { &x.part_number }, format!("{:?}", x.memory_type).to_uppercase(), HumanBytes(x.size), x.trchnology, x.manufacturer, x.max_speed, x.configured_speed, x.min_voltage, x.max_voltage, x.configured_voltage);
-                i += 1;
-                acc
-            })
-        } else {
-            String::from("以root权限启动以查看内存信息")
-        };
-
-        self.formats.mem_text_format = Rc::new(Paragraph::new(mem_text)
-        .block(normal_block("mem")));
-
-        // self.formats.disk_text = self.extend.disks.iter().fold(String::new(), |acc, disk| {
-        //     let total_space = disk.total_space();
-        //     if total_space < 8 * 1024 * 1024 * 1024 {
-        //         return acc;
-        //     }
-        //     acc + &format!(
-        //         "Disk Name: {:?}\n   file system: {:?}\n   used/total: {}/ {}\n   write/read: {}/ {}\n\n",
-        //         disk.name(),
-        //         disk.file_system(),
-        //         HumanBytes(total_space - disk.available_space()),
-        //         HumanBytes(total_space),
-        //         HumanBytes(disk.usage().written_bytes),
-        //         HumanBytes(disk.usage().read_bytes)
-        //     )
-        // });
     }
 
     pub fn run(&mut self, mut terminal: Tui) -> anyhow::Result<()> {
@@ -485,14 +412,11 @@ impl App {
 
 #[derive(Default)]
 pub struct Format {
-    os_message_format: Rc<Paragraph<'static>>,
-    product_message_format: Rc<Paragraph<'static>>,
-    mem_text_format: Rc<Paragraph<'static>>,
+    os_message_format: String,
+    product_message_format: String,
+    mem_text_format: String,
     os_message_len: usize,
-    tab: Rc<Paragraph<'static>>,
-    cpu_line: Rc<LineGauge<'static>>,
-    mem_line: Rc<LineGauge<'static>>,
-    swap_line: Rc<LineGauge<'static>>,
+    tab: String,
     _disk_text: String,
 }
 

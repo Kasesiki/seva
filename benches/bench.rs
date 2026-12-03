@@ -10,11 +10,9 @@ use seva::{
 
 fn rectbench(bencher: &mut Bencher, app: &mut App, size: Rect) {
     let mut buffer = Buffer::empty(size);
-
     bencher.iter_batched(
         || {},
         |_| {
-            app.flash().unwrap();
             ui_state(app, size, &mut buffer);
         },
         BatchSize::SmallInput,
