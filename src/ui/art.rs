@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::LazyLock};
+use std::{sync::LazyLock};
 
 use ratatui::{
     buffer::Buffer,
@@ -33,7 +33,7 @@ struct RenderedIcon {
     lines: Vec<Vec<CachedGlyph>>,
 }
 
-static OS_ICONS: LazyLock<[OsIcon; 6]> = std::sync::LazyLock::new(|| {
+static OS_ICONS: LazyLock<[OsIcon; 7]> = std::sync::LazyLock::new(|| {
     [
         OsIcon {
             name: "ubuntu",
@@ -106,25 +106,25 @@ static OS_ICONS: LazyLock<[OsIcon; 6]> = std::sync::LazyLock::new(|| {
         OsIcon {
             name: "alpine",
             logo: [
-                "                       -`",
-                "                      .o+`",
-                "                     `ooo/",
-                "                    `+oooo:",
-                "                   `+oooooo:",
-                "                   -+oooooo+:",
-                "                 `/:-:++oooo+:",
-                "                `/++++/+++++++: ",
-                "               `/++++++++++++++:",
-                "              `/+++o$2oooooooo$1` ",
-                "             ./$2ooosssso++osssss`",
-                "            .oossssso-````/ossssss+`",
-                "           -osssssso.      :ssssssso.",
-                "          :osssssss/        osssso+++.",
-                "         /ossssssss/        +ssssooo/-",
-                "       `/ossssso+/:-        -:/+osssso+-",
-                "      `+sso+:-`                 `.-/+oso: ",
-                "     `++:.                           `-/+/",
-                "     .`                                 `/",
+            "",
+            "       .:::::::::::::::::::::.",
+            "      .:::::::::::::::::::::::.",
+            "     .:::::::::::::::::::::::::.",
+            "    .:::::::::::::::::::::::::::.",
+            "   .:::::::::$2,db,$1::::::::::::::::.",
+            "  .::::::::$2,d%%%%b,$1::$2,db,$1:::::::::.",
+            " .:::::::$2,%%%%P'%%%b,d%%%b,$1::::::::.",
+            ".::::::$2,%%%%P,$1:::$2`%%%b'^q%%b,$1:::::::.",
+            "'::::$2,%%%%P,d|$1:::::$2`%%%b:'^%%b,$1:::::'",
+            " '::$2`%%%'$1:$2'q$|$1:::::::$2'q%%b'`q%%b'$1::'",
+            "  ':::::::::::::::::::::::::::::::'",
+            "   ':::::::::::::::::::::::::::::'",
+            "    ':::::::::::::::::::::::::::'",
+            "     ':::::::::::::::::::::::::'",
+            "      ':::::::::::::::::::::::'",
+            "       ':::::::::::::::::::::'",
+            "",
+            ""
             ],
             color: Vec::from(&[]),
         },
@@ -206,17 +206,42 @@ static OS_ICONS: LazyLock<[OsIcon; 6]> = std::sync::LazyLock::new(|| {
             ],
             color: Vec::from(&[]),
         },
+        OsIcon {
+            name: "linux",
+            logo: [
+            "",
+            "",
+            "",
+            "",
+            "        $2#####",
+            "       $2#######",
+            "       $2##$1O$2#$1O$2##",
+            "       $2#$3#####$2#",
+            "     $2##$1##$3###$1##$2##",
+            "    $2#$1##########$2##",
+            "   $2#$1############$2##",
+            "   $2#$1############$2###",
+            "  $3##$2#$1###########$2##$3#",
+            "$3######$2#$1#######$2#$3######",
+            "$3#######$2#$1#####$2#$3#######",
+            "  $3#####$2#######$3#####",
+            "",
+            "",
+            "",
+            ],
+            color: Vec::from(&[]),
+        }
     ]
 });
 
-static NORMAL_RENDERED_ICON: LazyLock<RenderedIcon> = LazyLock::new(RenderedIcon::default);
-static CURRENT_DISTRO: LazyLock<String> = LazyLock::new(System::distribution_id);
-static RENDERED_ICON_MAP: LazyLock<HashMap<String, RenderedIcon>> = LazyLock::new(|| {
-    let mut temp = HashMap::new();
+static RENDERED_ICON_MAP: LazyLock<RenderedIcon> = LazyLock::new(|| {
+    let system_name = System::distribution_id();
     for icon in OS_ICONS.iter() {
-        temp.insert(String::from(icon.name), build_rendered_icon(icon));
+        if *icon.name == system_name {
+            return build_rendered_icon(icon)
+        }
     }
-    temp
+    return build_rendered_icon(OS_ICONS.last().unwrap())
 });
 
 fn build_rendered_icon(icon: &OsIcon) -> RenderedIcon {
@@ -267,10 +292,7 @@ pub fn render_logo(area: Rect, buf: &mut Buffer) {
         let cell = &mut buf[(area.left() + 48, area.top() + i)];
         cell.set_char('|');
     }
-    let icon = RENDERED_ICON_MAP
-        .get(CURRENT_DISTRO.as_str())
-        .unwrap_or(&NORMAL_RENDERED_ICON);
-    for (y, line) in icon.lines.iter().enumerate() {
+    for (y, line) in RENDERED_ICON_MAP.lines.iter().enumerate() {
         for (x, glyph) in line.iter().enumerate() {
             let x = area.left() + x as u16 + 1;
             let y = area.top() + y as u16 + 2;
