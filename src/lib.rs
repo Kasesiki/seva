@@ -1,5 +1,4 @@
 use std::{collections::HashMap, fs, io, time::Duration};
-
 use std::fmt::Write;
 
 use crossterm::event::{
@@ -9,7 +8,7 @@ use crossterm::event::{
 };
 use sysinfo::{Motherboard, Networks, Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System};
 
-use crate::{client::{stream::ClientState, system::{DiskBytes, HumanBytes}}, sys::{ModernDmiDecodedData, decode_dmi, get_gpu}};
+use crate::{client::{stream::ClientState, system::{DiskBytes, HumanBytes}}, sys::{ModernDmiDecodedData, decode_dmi, get_gpu, take_sys_battery}};
 use crate::{
     client::{
         server::{self, Serve},
@@ -219,34 +218,24 @@ impl App {
         let cpubrand = self.sys.cpus()[0].brand();
         let dmi = decode_dmi().map(|dmi| ModernDmiDecodedData::from_dmidecoded(&dmi).unwrap());
 
+
+
         if let Some(mother) = Motherboard::new() {
-            let mut text = if let Ok(dmi) = dmi.as_ref() {
-                let mut text = format!(
-                    "name: {} {}\ncpu name: {} {}c\nsystem max memory: {}\nphysical memory slot count: {}\n",
-                    mother.vendor_name().unwrap_or_default(),
-                    mother.name().unwrap_or_default(),
-                    cpubrand,
-                    self.sys.cpus().len(),
-                    HumanBytes(dmi.memory.max_capacity),
-                    dmi.memory.max_slots,
-                );
-                if let Some(data) = &dmi.battery {
-                    write!(text, "battery design cap: {}mWh\n", data.design_capacity).unwrap();
-                }
-                text
-            } else {
-                format!(
-                    "name: {} {}\ncpu name: {} {}c\ncpu arch: {}\n",
-                    mother.vendor_name().unwrap_or_default(),
-                    mother.name().unwrap_or_default(),
-                    cpubrand,
-                    self.sys.cpus().len(),
-                    System::cpu_arch(),
-                )
+            let mut text = format!(
+                "name: {} {}\ncpu name: {} {}c\ncpu arch: {}\n{}{}{}{}",
+                mother.vendor_name().unwrap_or_default(),
+                mother.name().unwrap_or_default(),
+                cpubrand,
+                self.sys.cpus().len(),
+                System::cpu_arch(),
+                self.displays,
+                self.hdaudio,
+                self.devices,
+                if let Ok(v) = take_sys_battery() && !v.is_empty() { v.into_iter().enumerate().fold(String::new(), |mut acc, (i, f)| { acc.push_str(&format!("Battery{i} ({}) {}% [{}]\n", f.model_name.unwrap_or(String::from("UNKNOWN")), f.now_capacity.unwrap_or_default() * 100 / f.full_capacity.unwrap_or(1), f.status.unwrap_or_default()));  acc }) } else { String::new() }
+            );
+            if let Ok(dmi) = dmi.as_ref() {
+                let _ = write!(text, "system max memory: {}\nphysical memory slot count: {}\n", HumanBytes(dmi.memory.max_capacity), dmi.memory.max_slots);
             };
-            text.push_str(&self.displays);
-            text.push_str(&self.hdaudio);
-            text.push_str(&self.devices);
 
             self.formats.product_message_format = text;
         } else {

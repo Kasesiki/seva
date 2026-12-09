@@ -6,7 +6,6 @@ use std::{
 
 use dmidecode::{
     EntryPoint, MalformedStructureError, Structure, Structures, memory_device::MemoryTechnology,
-    portable_battery::DesignCapacity,
 };
 use libnvme::{NvmeVersion, SmartLog};
 
@@ -53,14 +52,12 @@ pub struct Batteryinfo {
 pub struct ModernDmiDecodedData {
     pub system: ModernSystem,
     pub memory: DmiMemoryInfo,
-    pub battery: Option<Batteryinfo>,
 }
 
 impl ModernDmiDecodedData {
     pub fn from_dmidecoded(decoded: &DmiDecodedData) -> Result<Self, MalformedStructureError> {
         let mut system = ModernSystem::default();
         let mut devices = Vec::new();
-        let mut battery = None;
         let mut max_capacity = 0;
         let mut max_slots = 0;
         for structure in decoded.structures() {
@@ -76,13 +73,6 @@ impl ModernDmiDecodedData {
                 Structure::PhysicalMemoryArray(array) => {
                     max_capacity = array.maximum_capacity.unwrap_or_default() as u64 * 1024;
                     max_slots = array.number_of_memory_devices;
-                }
-                Structure::PortableBattery(pbattery) => {
-                    if let DesignCapacity::Data { value, multiplier } = pbattery.design_capacity {
-                        battery = Some(Batteryinfo {
-                            design_capacity: value as u32 * multiplier as u32,
-                        });
-                    }
                 }
                 Structure::MemoryDevice(device) => {
                     if device.memory_type == dmidecode::memory_device::Type::Unknown {
@@ -130,7 +120,6 @@ impl ModernDmiDecodedData {
                 max_slots,
                 devices,
             },
-            battery: battery,
         })
     }
 }
@@ -437,6 +426,39 @@ pub fn take_sys_disk() -> anyhow::Result<Vec<Disk>> {
         }
     }
     Ok(result)
+}
+
+pub struct Battery {
+    pub design_capacity: Option<u64>,
+    pub full_capacity: Option<u64>,
+    pub now_capacity: Option<u64>,
+    pub model_name: Option<String>,
+    pub status: Option<String>,
+}
+
+pub fn take_sys_battery() -> anyhow::Result<Vec<Battery>> {
+    let mut v = vec![];
+    for i in fs::read_dir("/sys/class/power_supply/")?.flatten() {
+        if i.file_name().to_string_lossy().starts_with("BAT") {
+            let mut p = i.path();
+            p.push("energy_full");
+            let full_capacity = fs::read_to_string(&p).ok().map(|f| f.trim().parse::<u64>().unwrap() / 1000);
+            p.pop();
+            p.push("energy_full_design");
+            let design_capacity = fs::read_to_string(&p).ok().map(|f| f.trim().parse::<u64>().unwrap() / 1000);
+            p.pop();
+            p.push("energy_now");
+            let now_capacity = fs::read_to_string(&p).ok().map(|f| f.trim().parse::<u64>().unwrap() / 1000);
+            p.pop();
+            p.push("model_name");
+            let model_name = fs::read_to_string(&p).ok().map(|f| f.trim().to_owned());
+            p.pop();
+            p.push("status");
+            let status = fs::read_to_string(&p).ok().map(|f| f.trim().to_owned());
+            v.push(Battery { design_capacity, full_capacity, now_capacity, model_name, status });
+        }
+    }
+    Ok(v)
 }
 
 pub struct Hdaudio {
