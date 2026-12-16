@@ -23,8 +23,9 @@ pub mod client;
 pub mod edid;
 pub mod sys;
 pub mod ui;
+pub mod ata;
 
-const APP_VERSION: &str = "1.2.5";
+const APP_VERSION: &str = "1.2.6";
 
 pub struct App {
     pub state: ClientState,
@@ -117,7 +118,7 @@ impl App {
                         acc += &format!(
                             "{}({}) {}",
                             name.trim(),
-                            if f.ssd { "SSD" } else { "HDD" },
+                            if f.ssd { "NVME" } else { "SATA" },
                             f.format_size,
                         );
                         if let Some(serial) = &f.serial {

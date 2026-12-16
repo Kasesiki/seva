@@ -4,12 +4,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use std::os::unix::fs::FileTypeExt;
+
 use dmidecode::{
     EntryPoint, MalformedStructureError, Structure, Structures, memory_device::MemoryTechnology,
 };
 use libnvme::{NvmeVersion, SmartLog};
 
-use crate::{client::system::DiskBytes, sys::Device::Network};
+use crate::{ata::{AtaDevice, parse_ata_identify}, client::system::DiskBytes, sys::Device::Network};
 
 const PCI_DEVICES_ROOT: &str = "/sys/bus/pci/devices";
 const DMI_ENTRY_POINT_PATH: &str = "/sys/firmware/dmi/tables/smbios_entry_point";
@@ -352,6 +354,34 @@ fn invalid_dmi_data(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
 
+fn find_sata_devices() -> Vec<String> {
+    let mut devices = Vec::new();
+    let dir = match std::fs::read_dir("/dev") {
+        Ok(d) => d,
+        Err(_) => return devices,
+    };
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("sd") {
+            continue;
+        }
+        let suffix = &name[2..];
+        // Must be letters only (sda, sdb, ...) not partitions (sda1, sda2)
+        if suffix.is_empty() || !suffix.chars().all(|c| c.is_ascii_lowercase()) {
+            continue;
+        }
+        let path = format!("/dev/{}", name);
+        if let Ok(meta) = std::fs::metadata(&path)
+            && meta.file_type().is_block_device()
+        {
+            devices.push(path);
+        }
+    }
+    devices.sort();
+    devices
+}
+
 pub struct Disk {
     pub format_size: String,
     pub disk_name: Option<String>,
@@ -365,6 +395,8 @@ pub struct Disk {
 }
 
 pub fn take_sys_disk() -> anyhow::Result<Vec<Disk>> {
+    let rooted = unsafe { libc::geteuid() } == 0;
+
     let mut result = vec![];
     let root = libnvme::Root::scan()?;
     for host in root.hosts() {
@@ -401,7 +433,7 @@ pub fn take_sys_disk() -> anyhow::Result<Vec<Disk>> {
                     }
                 }
 
-                let id = if unsafe { libc::geteuid() } == 0 {
+                let id = if rooted {
                     ctrl.identify().ok()
                 } else {
                     None
@@ -425,6 +457,24 @@ pub fn take_sys_disk() -> anyhow::Result<Vec<Disk>> {
             }
         }
     }
+
+    if rooted {
+        let sata_devices = find_sata_devices();
+
+        for dev_path in &sata_devices {
+            match AtaDevice::open(dev_path) {
+                Ok(dev) => match dev.ata_identify() {
+                    Ok(id_data) => {
+                        let info = parse_ata_identify(&id_data);
+                        result.push(Disk { format_size: DiskBytes(info.cap).to_string(), disk_name: Some(info.model), bus_id: String::new(), ssd: false, serial: Some(info.serial), firmware_version: Some(info.firmware), format_pcie: None, nvmespc: None, smartlog: None });
+                    }
+                    Err(e) => println!("{}  (identify failed: {})", dev_path, e),
+                },
+                Err(e) => println!("{}  (open failed: {})", dev_path, e),
+            }
+        }
+    }
+
     Ok(result)
 }
 
